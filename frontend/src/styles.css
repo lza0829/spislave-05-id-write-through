@@ -276,3 +276,40 @@ th {
   max-height: 420px;
   overflow: auto;
 }
+
+.flash.ok-note {
+  background: #d8f0e4;
+  border-left: 3px solid var(--ok);
+  color: #145235;
+}
+
+.flash.bad-note {
+  background: #f6d6d6;
+  border-left: 3px solid var(--bad);
+  color: #6c1e1e;
+}
+
+.path-block {
+  border: 1px solid #d0dce2;
+  border-radius: 8px;
+  padding: 0.75rem 0.8rem;
+  margin-bottom: 0.8rem;
+  background: var(--paper-2);
+}
+
+.path-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.path-name {
+  font-weight: 650;
+  font-size: 1rem;
+}
+
+.path-seq {
+  font-size: 0.82rem;
+}

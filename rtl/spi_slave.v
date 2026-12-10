@@ -25,6 +25,10 @@ module spi_slave #(
     localparam ST_CMD  = 2'd1;
     localparam ST_DATA = 2'd2;
 
+    // 只读格：身份(0)与版本(7)永不被写改；对它们的写企图只记标志
+    localparam [6:0] ID_ADDR  = 7'd0;
+    localparam [6:0] VER_ADDR = 7'd7;
+
     reg [7:0] regs [0:REG_N-1];
     reg [1:0] state;
     reg [2:0] bit_cnt;
@@ -42,8 +46,6 @@ module spi_slave #(
     wire cs_fall = (cs_n == 1'b0) && (cs_q == 1'b1);
     wire cs_rise = (cs_n == 1'b1) && (cs_q == 1'b0);
     wire [7:0] sample_byte = {sh_in[6:0], mosi};
-    wire [2:0] addr_idx = sample_byte[2:0];
-    wire [2:0] write_idx = addr[2:0];
 
     assign reg_id     = regs[0];
     assign reg_status = regs[1];
@@ -107,7 +109,7 @@ module spi_slave #(
                                 bit_cnt <= 3'd0;
                                 if (sample_byte[7] == 1'b0) begin
                                     if (sample_byte[6:0] < REG_N)
-                                        sh_out <= regs[addr_idx];
+                                        sh_out <= regs[sample_byte[6:0]];
                                     else
                                         sh_out <= 8'h00;
                                 end else begin
@@ -115,10 +117,11 @@ module spi_slave #(
                                 end
                             end else if (state == ST_DATA) begin
                                 if (is_write) begin
-                                    if (addr == 7'd0 || addr >= REG_N) begin
+                                    if (addr == ID_ADDR || addr == VER_ADDR || addr >= REG_N) begin
+                                        // 只读/越界企图：不改值，仅把禁写痕迹记进标志格
                                         regs[5] <= regs[5] | 8'h02;
                                     end else begin
-                                        regs[write_idx] <= sample_byte;
+                                        regs[addr] <= sample_byte;
                                         if (addr == 7'd3)
                                             regs[6] <= sample_byte;
                                     end

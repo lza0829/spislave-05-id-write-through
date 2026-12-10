@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '运行灯']
+const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '双路径', '运行灯']
 
 async function api(path, opts) {
   const res = await fetch(path, {
@@ -31,6 +31,10 @@ export default function App() {
   const [drills, setDrills] = useState([])
   const [drillRows, setDrillRows] = useState([])
   const [exportText, setExportText] = useState('')
+  const [exportStamp, setExportStamp] = useState('')
+  const [exportHistory, setExportHistory] = useState([])
+  const [paths, setPaths] = useState(null)
+  const [evidence, setEvidence] = useState(null)
 
   const refreshStatus = useCallback(async () => {
     setStatus(await api('/api/status'))
@@ -49,6 +53,7 @@ export default function App() {
         }
         if (name === '寄存墙') setRegs(await api('/api/regs'))
         if (name === '节拍卷') setWave(await api('/api/wave'))
+        if (name === '双路径') setPaths(null)
         if (name === '综合闸') {
           const r = await api('/api/limits')
           setLimits(r.门槛)
@@ -151,7 +156,58 @@ export default function App() {
     try {
       const r = await api('/api/export/summary')
       setExportText(r.正文 || '')
+      setExportStamp(r.导出时刻 || '')
+      setExportHistory((prev) => [
+        ...prev.slice(-5),
+        { 时刻: r.导出时刻, 整包通过: r.整包通过, 仿真轮次: r.仿真轮次时间 },
+      ])
       setFlash(r.整包通过 ? '片况摘要已导出 · 门闩齐绿' : '片况摘要已导出 · 仍有门闩未过')
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runEvidence() {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/evidence/run', { method: 'POST' })
+      setEvidence(r)
+      setExportHistory((prev) => [
+        ...prev.slice(-5),
+        { 时刻: r.绿态?.导出时刻, 整包通过: r.绿态?.整包通过, 仿真轮次: '绿态' },
+        { 时刻: r.红态?.导出时刻, 整包通过: false, 仿真轮次: '红态负例' },
+      ])
+      setExportStamp(r.绿态?.导出时刻 || '')
+      setFlash(
+        `红态${r.红态被拦 ? '已拦' : '漏过'} · 绿态${r.绿态可核 ? '可核' : '未齐'} · 时刻${
+          r.时刻分开 ? '分开' : '相同'
+        }`,
+      )
+      await refreshStatus()
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runPaths() {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/paths/run', { method: 'POST' })
+      setPaths(r)
+      setLimits(r.证据?.门闩 || null)
+      setExportText('')
+      setFlash(
+        `${r.路径?.map((p) => `${p.名称}${p.整包通过 ? '全绿' : '有红'}`).join(' · ')} · 同轮 ${
+          r.证据?.整包通过 ? '可核' : '未齐'
+        }`,
+      )
+      await refreshStatus()
     } catch (e) {
       setFlash(String(e.message || e))
     } finally {
@@ -287,7 +343,7 @@ export default function App() {
         {tab === '寄存墙' && (
           <section className="panel">
             <h2>寄存墙</h2>
-            <p className="lead">八格寄存器末值。身份与版本只读。</p>
+            <p className="lead">八格寄存器末值。身份与版本只读；身份须与接口两侧同轮相等，禁写须在标志可核。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -312,6 +368,74 @@ export default function App() {
                   <div className="v">{v ?? '-'}</div>
                 </div>
               ))}
+            </div>
+            <div className="kv" style={{ marginTop: '0.6rem' }}>
+              <div className="card">
+                <div className="k">身份（接口侧读回）</div>
+                <div className="v">{regs?.接口身份 ?? '-'}</div>
+              </div>
+              <div className="card">
+                <div className="k">身份两侧同轮</div>
+                <div className="v">
+                  {regs?.身份 != null && regs?.接口身份 != null ? (
+                    <Badge ok={regs.身份 === regs.接口身份} text={regs.身份 === regs.接口身份 ? '相等' : '不等'} />
+                  ) : (
+                    '-'
+                  )}
+                </div>
+              </div>
+              <div className="card">
+                <div className="k">复位前标志</div>
+                <div className="v">{regs?.复位前标志 ?? '-'}</div>
+              </div>
+              <div className="card">
+                <div className="k">轮次时间</div>
+                <div className="v" style={{ fontSize: '0.82rem' }}>{regs?.轮次时间 ?? '-'}</div>
+              </div>
+            </div>
+            {(regs?.写穿?.length || regs?.标志缺失?.length || regs?.版本写穿?.length) ? (
+              <div className="flash bad-note">
+                红态：{regs?.写穿?.length ? `身份被写穿 ${regs.写穿.length} 笔 · ` : ''}
+                {regs?.版本写穿?.length ? `版本被写穿 ${regs.版本写穿.length} 笔 · ` : ''}
+                {regs?.标志缺失?.length ? `标志缺失 ${regs.标志缺失.length} 笔` : ''}
+              </div>
+            ) : (
+              <div className="flash ok-note">
+                绿态：身份页面/接口 {regs?.身份}/{regs?.接口身份} 不变，写企图留痕见下。
+              </div>
+            )}
+            <div className="scroll" style={{ marginTop: '0.8rem', maxHeight: 220 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>类别</th>
+                    <th>时序档</th>
+                    <th>写入值</th>
+                    <th>标志</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(regs?.写企图 || []).map((a, i) => (
+                    <tr key={i}>
+                      <td>{a.类别 === 'id' ? '身份' : a.类别 === 'ver' ? '版本' : a.类别}</td>
+                      <td>{a.时序档}</td>
+                      <td>{a.写入值}</td>
+                      <td>
+                        {(parseInt(a.标志 || '0', 16) & 0x02) !== 0 ? (
+                          <Badge ok text={`${a.标志} 含禁写`} />
+                        ) : (
+                          <Badge ok={false} text={`${a.标志} 缺禁写`} />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {!(regs?.写企图 || []).length && (
+                    <tr>
+                      <td colSpan={4} className="muted">尚无写企图记录，先跑仿真。</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
             <div className="scroll" style={{ marginTop: '1rem' }}>
               <table>
@@ -369,7 +493,7 @@ export default function App() {
         {tab === '节拍卷' && (
           <section className="panel">
             <h2>节拍卷</h2>
-            <p className="lead">仿真节拍表。可纵览片选与寄存器随拍变化。</p>
+            <p className="lead">仿真节拍表。可纵览片选与寄存器随拍变化，末尾附写企图段。</p>
             <div className="toolbar">
               <button className="action" disabled={busy} onClick={runSim}>
                 跑仿真
@@ -378,7 +502,40 @@ export default function App() {
                 刷新节拍
               </button>
             </div>
-            <div className="scroll">
+            <div className="scroll" style={{ maxHeight: 260 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>时序档</th>
+                    <th>类别</th>
+                    <th>写入值</th>
+                    <th>标志</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(wave?.写企图 || []).map((a, i) => (
+                    <tr key={i}>
+                      <td>{a.时序档}</td>
+                      <td>{a.类别 === 'id' ? '身份写企图' : a.类别 === 'ver' ? '版本写企图' : a.类别}</td>
+                      <td>{a.写入值}</td>
+                      <td>
+                        {(parseInt(a.标志 || '0', 16) & 0x02) !== 0 ? (
+                          <Badge ok text={a.标志} />
+                        ) : (
+                          <Badge ok={false} text={a.标志} />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {!(wave?.写企图 || []).length && (
+                    <tr>
+                      <td colSpan={4} className="muted">尚无写企图段。</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="scroll" style={{ marginTop: '0.8rem' }}>
               <table>
                 <thead>
                   <tr>
@@ -511,6 +668,137 @@ export default function App() {
           </section>
         )}
 
+        {tab === '双路径' && (
+          <section className="panel">
+            <h2>双路径</h2>
+            <p className="lead">
+              路径甲：仿真 → 寄存墙 → 试炼单 → 导出 → 综合。路径乙：导出 → 仿真 → 综合 → 试炼单 → 寄存墙（相对甲为倒序）。两边只读结论同轮可核。
+            </p>
+            <div className="toolbar">
+              <button className="action" disabled={busy} onClick={runPaths}>
+                跑两条路径
+              </button>
+              <button className="action" disabled={busy} onClick={runEvidence}>
+                留红绿两态
+              </button>
+              <button className="action secondary" disabled={busy} onClick={() => loadTab('双路径')}>
+                清空
+              </button>
+            </div>
+            {(paths?.路径 || []).map((p) => (
+              <div key={p.名称} className="path-block">
+                <div className="path-head">
+                  <span className="path-name">{p.名称}</span>
+                  <Badge ok={p.整包通过} text={p.整包通过 ? '全绿' : '有红'} />
+                  <span className="muted path-seq">{p.次序.join(' → ')}</span>
+                </div>
+                <div className="kv">
+                  {p.步骤.map((s) => (
+                    <div className="card" key={s.步骤}>
+                      <div className="k">
+                        {s.步骤} {s.通过 ? <Badge ok text="过" /> : <Badge ok={false} text="未过" />}
+                      </div>
+                      <div className="v" style={{ fontSize: '0.82rem', fontWeight: 500 }}>{s.结论}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {paths?.证据 && (
+              <div className="kv" style={{ marginTop: '0.6rem' }}>
+                <div className="card">
+                  <div className="k">同轮身份（页/接口）</div>
+                  <div className="v" style={{ fontSize: '0.9rem' }}>
+                    {paths.证据.身份页}/{paths.证据.身份接口}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="k">禁写试炼</div>
+                  <div className="v" style={{ fontSize: '0.85rem' }}>
+                    {paths.证据.禁写试炼?.通过 ? <Badge ok text="通过" /> : <Badge ok={false} text="未过" />}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="k">整包同轮</div>
+                  <div className="v" style={{ fontSize: '0.85rem' }}>
+                    {paths.证据.整包通过 ? <Badge ok text="齐绿" /> : <Badge ok={false} text="有红" />}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="k">次数皆增</div>
+                  <div className="v" style={{ fontSize: '0.85rem' }}>
+                    {paths.运行灯?.次数皆增 ? <Badge ok text="是" /> : <Badge ok={false} text="否" />}
+                  </div>
+                </div>
+              </div>
+            )}
+            {!paths && <p className="muted">尚未跑路径。</p>}
+
+            {evidence && (
+              <div className="grid-2" style={{ marginTop: '1rem' }}>
+                <div className="panel" style={{ boxShadow: 'none' }}>
+                  <h2 style={{ fontSize: '1.05rem' }}>红态 · 身份被写穿 / 标志缺失</h2>
+                  <div className="kv">
+                    <div className="card">
+                      <div className="k">身份页/接口</div>
+                      <div className="v" style={{ fontSize: '0.9rem' }}>
+                        {evidence.红态?.证据?.身份页}/{evidence.红态?.证据?.身份接口}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div className="k">标志 / 复位前</div>
+                      <div className="v" style={{ fontSize: '0.9rem' }}>
+                        {evidence.红态?.证据?.标志}/{evidence.红态?.证据?.复位前标志}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div className="k">禁写试炼</div>
+                      <div className="v" style={{ fontSize: '0.85rem' }}>
+                        {evidence.红态?.证据?.禁写试炼?.通过 ? <Badge ok text="过" /> : <Badge ok={false} text="未过" />}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div className="k">导出时刻</div>
+                      <div className="v" style={{ fontSize: '0.8rem' }}>{evidence.红态?.导出时刻}</div>
+                    </div>
+                  </div>
+                </div>
+                <div className="panel" style={{ boxShadow: 'none' }}>
+                  <h2 style={{ fontSize: '1.05rem' }}>绿态 · 身份不变且标志可核</h2>
+                  <div className="kv">
+                    <div className="card">
+                      <div className="k">身份页/接口</div>
+                      <div className="v" style={{ fontSize: '0.9rem' }}>
+                        {evidence.绿态?.证据?.身份页}/{evidence.绿态?.证据?.身份接口}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div className="k">复位前标志</div>
+                      <div className="v" style={{ fontSize: '0.9rem' }}>{evidence.绿态?.证据?.复位前标志}</div>
+                    </div>
+                    <div className="card">
+                      <div className="k">禁写试炼</div>
+                      <div className="v" style={{ fontSize: '0.85rem' }}>
+                        {evidence.绿态?.证据?.禁写试炼?.通过 ? <Badge ok text="过" /> : <Badge ok={false} text="未过" />}
+                      </div>
+                    </div>
+                    <div className="card">
+                      <div className="k">导出时刻</div>
+                      <div className="v" style={{ fontSize: '0.8rem' }}>{evidence.绿态?.导出时刻}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+            {evidence && (
+              <p className="lead" style={{ marginTop: '0.7rem' }}>
+                两份导出时刻{evidence.时刻分开 ? '已分开' : '未分开'} · 红态{evidence.红态被拦 ? '被闸拦下' : '漏过'} · 绿态
+                {evidence.绿态可核 ? '同轮可核' : '未齐'}。
+              </p>
+            )}
+          </section>
+        )}
+
         {tab === '运行灯' && (
           <section className="panel">
             <h2>运行灯</h2>
@@ -544,7 +832,40 @@ export default function App() {
                 <div className="k">实例数</div>
                 <div className="v">{status?.实例数 ?? 0}</div>
               </div>
+              <div className="card">
+                <div className="k">次数皆增（较开轮）</div>
+                <div className="v" style={{ fontSize: '0.9rem' }}>
+                  {status?.次数皆增 ? <Badge ok text="是" /> : <Badge ok={false} text="否" />}
+                </div>
+              </div>
             </div>
+            {exportStamp && (
+              <p className="lead" style={{ marginTop: '0.8rem' }}>
+                最近导出时刻：<strong>{exportStamp}</strong>
+              </p>
+            )}
+            {exportHistory.length > 0 && (
+              <div className="scroll" style={{ maxHeight: 160 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>导出时刻</th>
+                      <th>仿真轮次</th>
+                      <th>整包</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exportHistory.map((e, i) => (
+                      <tr key={i}>
+                        <td>{e.时刻}</td>
+                        <td>{e.仿真轮次 || '-'}</td>
+                        <td>{e.整包通过 ? <Badge ok text="齐绿" /> : <Badge ok={false} text="有红" />}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {exportText && <pre className="export-box">{exportText}</pre>}
           </section>
         )}
